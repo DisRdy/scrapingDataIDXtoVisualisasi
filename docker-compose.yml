@@ -1,0 +1,114 @@
+networks:
+  de-network:
+    driver: bridge
+
+volumes:
+  postgres-data:
+  airflow-logs:
+  airflow-db:
+  vue-node-modules:
+
+services:
+
+  # ── Database ──────────────────────────────
+  postgres:
+    image: postgres:16-alpine        # alpine = lebih ringan dari versi biasa
+    container_name: postgres
+    networks: [de-network]
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: de_user
+      POSTGRES_PASSWORD: de_pass123
+      POSTGRES_DB: idx_data
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 512m               # batasi RAM PostgreSQL
+
+  # ── Scraper ───────────────────────────────
+  scraper:
+    build: ./scraper
+    container_name: scraper
+    networks: [de-network]
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: idx_data
+      DB_USER: de_user
+      DB_PASS: de_pass123
+    volumes:
+      - ./scraper:/app
+    depends_on:
+      - postgres
+    restart: no
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+
+  # ── Laravel API ───────────────────────────
+  laravel:
+    build: ./laravel-app
+    container_name: laravel
+    networks: [de-network]
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./laravel-app:/var/www/html
+    depends_on:
+      - postgres
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+
+  # ── Vue Dashboard ─────────────────────────
+  vue:
+    build: ./vue-app
+    container_name: vue
+    networks: [de-network]
+    ports:
+      - "5173:5173"
+    volumes:
+      - ./vue-app:/app
+      - vue-node-modules:/app/node_modules
+    depends_on:
+      - laravel
+    command: sh -lc "npm install && npm run dev"
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+
+  # ── Airflow ───────────────────────────────
+  airflow:
+    image: apache/airflow:2.9.0-python3.11
+    container_name: airflow
+    networks: [de-network]
+    ports:
+      - "8080:8080"
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://de_user:de_pass123@postgres/idx_data
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__WEBSERVER__SECRET_KEY: "de-lab-secret-key"
+      _AIRFLOW_DB_MIGRATE: "true"
+      _AIRFLOW_WWW_USER_CREATE: "true"
+      _AIRFLOW_WWW_USER_USERNAME: admin
+      _AIRFLOW_WWW_USER_PASSWORD: admin123
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - airflow-logs:/opt/airflow/logs
+    depends_on:
+      - postgres
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 1g
